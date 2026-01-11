@@ -266,6 +266,10 @@
       alert('手机未连接！请先在手机 APP 中连接到电脑。');
     });
     
+    ipcRenderer.on('paste-error', (event, msg) => {
+      alert(msg);
+    });
+    
     // 格式化快捷键用于显示（更友好的显示）
     function formatShortcutForDisplay(shortcut) {
       if (!shortcut) return '';

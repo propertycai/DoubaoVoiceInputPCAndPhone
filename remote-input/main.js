@@ -121,9 +121,6 @@ function startWebSocketServer() {
         
         if (data.type === 'text') {
           simulateTyping(data.content);
-          if (mainWindow && mainWindow.webContents) {
-            mainWindow.webContents.send('received-text', data.content);
-          }
         }
       } catch (e) {
         console.error('解析消息失败:', e);
@@ -149,15 +146,46 @@ function startWebSocketServer() {
 }
 
 function simulateTyping(text) {
-  clipboard.writeText(text);
+  console.log('收到文字，准备输入:', text);
   
+  // 先写入剪贴板
+  clipboard.writeText(text);
+  console.log('已写入剪贴板');
+  
+  // 通知界面已收到文字
+  if (mainWindow && mainWindow.webContents) {
+    mainWindow.webContents.send('received-text', text);
+  }
+  
+  // 延迟执行粘贴
   setTimeout(() => {
     if (process.platform === 'darwin') {
-      exec(`osascript -e 'tell application "System Events" to keystroke "v" using command down'`);
+      const cmd = `osascript -e 'tell application "System Events" to keystroke "v" using command down'`;
+      exec(cmd, (error, stdout, stderr) => {
+        if (error) {
+          console.error('模拟粘贴失败:', error.message);
+          console.error('请确保已在 系统设置 > 隐私与安全性 > 辅助功能 中授权此应用');
+          if (mainWindow && mainWindow.webContents) {
+            mainWindow.webContents.send('paste-error', '粘贴失败，请检查辅助功能权限。文字已复制到剪贴板，可手动 Cmd+V 粘贴。');
+          }
+        } else {
+          console.log('粘贴成功');
+        }
+      });
     } else {
-      exec(`powershell -command "$wshell = New-Object -ComObject wscript.shell; $wshell.SendKeys('^v')"`);
+      const cmd = `powershell -command "$wshell = New-Object -ComObject wscript.shell; $wshell.SendKeys('^v')"`;
+      exec(cmd, (error, stdout, stderr) => {
+        if (error) {
+          console.error('模拟粘贴失败:', error.message);
+          if (mainWindow && mainWindow.webContents) {
+            mainWindow.webContents.send('paste-error', '粘贴失败。文字已复制到剪贴板，可手动 Ctrl+V 粘贴。');
+          }
+        } else {
+          console.log('粘贴成功');
+        }
+      });
     }
-  }, 100);
+  }, 150);
 }
 
 function triggerWakeUp() {
