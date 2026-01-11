@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>远程输入</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      min-height: 100vh;
+      padding: 20px;
+    }
+    .container { text-align: center; }
+    h1 { font-size: 24px; margin-bottom: 20px; }
+    .status {
+      padding: 10px 20px;
+      border-radius: 20px;
+      display: inline-block;
+      margin-bottom: 20px;
+    }
+    .connected { background: #4CAF50; }
+    .disconnected { background: #f44336; }
+    .info {
+      background: rgba(255,255,255,0.2);
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+    }
+    .info p { margin: 5px 0; font-size: 14px; }
+    
+    .shortcut-section {
+      background: rgba(255,255,255,0.15);
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 20px;
+      text-align: left;
+    }
+    .shortcut-section h3 {
+      font-size: 14px;
+      margin-bottom: 10px;
+      opacity: 0.9;
+    }
+    .shortcut-display {
+      background: rgba(0,0,0,0.3);
+      padding: 8px 15px;
+      border-radius: 5px;
+      font-family: monospace;
+      font-size: 16px;
+      display: inline-block;
+      margin-bottom: 10px;
+    }
+    .shortcut-input-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .shortcut-input {
+      flex: 1;
+      padding: 8px 12px;
+      border: none;
+      border-radius: 5px;
+      font-size: 14px;
+      background: rgba(255,255,255,0.9);
+      color: #333;
+    }
+    .shortcut-input:focus {
+      outline: 2px solid #4CAF50;
+    }
+    .shortcut-input.recording {
+      background: #fff3cd;
+      outline: 2px solid #ffc107;
+    }
+    .btn {
+      padding: 8px 16px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 14px;
+      transition: opacity 0.2s;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: #4CAF50;
+      color: white;
+    }
+    .btn-secondary {
+      background: rgba(255,255,255,0.3);
+      color: white;
+    }
+    .btn-recording {
+      background: #f44336;
+      color: white;
+    }
+    .error-msg {
+      color: #ffcdd2;
+      font-size: 12px;
+      margin-top: 8px;
+      display: none;
+    }
+    .error-msg.show { display: block; }
+    .success-msg {
+      color: #c8e6c9;
+      font-size: 12px;
+      margin-top: 8px;
+      display: none;
+    }
+    .success-msg.show { display: block; }
+    
+    .hint {
+      font-size: 11px;
+      opacity: 0.7;
+      margin-top: 8px;
+    }
+    
+    .last-text {
+      background: rgba(255,255,255,0.1);
+      padding: 10px;
+      border-radius: 8px;
+      min-height: 60px;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>📱 远程输入</h1>
+    
+    <div id="status" class="status disconnected">
+      等待手机连接...
+    </div>
+    
+    <div class="info">
+      <p>服务器地址:</p>
+      <p><strong id="server-addr">加载中...</strong></p>
+      <p style="font-size: 12px; opacity: 0.7;">在手机 APP 中输入此地址连接</p>
+    </div>
+    
+    <div class="shortcut-section">
+      <h3>⌨️ 快捷键设置</h3>
+      <p>当前快捷键:</p>
+      <div class="shortcut-display" id="current-shortcut">加载中...</div>
+      
+      <div class="shortcut-input-row">
+        <input type="text" class="shortcut-input" id="shortcut-input" 
+               placeholder="点击录制按钮，然后按下快捷键" readonly>
+        <button class="btn btn-secondary" id="btn-record">录制</button>
+        <button class="btn btn-primary" id="btn-save">保存</button>
+      </div>
+      
+      <div class="error-msg" id="error-msg"></div>
+      <div class="success-msg" id="success-msg"></div>
+      
+      <p class="hint" id="hint-text">
+        点击"录制"按钮，然后按下你想要的快捷键组合
+      </p>
+    </div>
+    
+    <div class="last-text">
+      <p style="font-size: 12px; opacity: 0.7;">最近输入:</p>
+      <p id="last-input">-</p>
+    </div>
+  </div>
+
+  <script>
+    const { ipcRenderer } = require('electron');
+    const isMac = process.platform === 'darwin';
+    
+    const shortcutInput = document.getElementById('shortcut-input');
+    const btnRecord = document.getElementById('btn-record');
+    const btnSave = document.getElementById('btn-save');
+    const currentShortcutEl = document.getElementById('current-shortcut');
+    const errorMsg = document.getElementById('error-msg');
+    const successMsg = document.getElementById('success-msg');
+    const hintText = document.getElementById('hint-text');
+    
+    let isRecording = false;
+    
+    // code 到 Electron 快捷键名的映射
+    const codeToKey = {
+      // 字母键
+      'KeyA': 'A', 'KeyB': 'B', 'KeyC': 'C', 'KeyD': 'D', 'KeyE': 'E',
+      'KeyF': 'F', 'KeyG': 'G', 'KeyH': 'H', 'KeyI': 'I', 'KeyJ': 'J',
+      'KeyK': 'K', 'KeyL': 'L', 'KeyM': 'M', 'KeyN': 'N', 'KeyO': 'O',
+      'KeyP': 'P', 'KeyQ': 'Q', 'KeyR': 'R', 'KeyS': 'S', 'KeyT': 'T',
+      'KeyU': 'U', 'KeyV': 'V', 'KeyW': 'W', 'KeyX': 'X', 'KeyY': 'Y',
+      'KeyZ': 'Z',
+      // 数字键
+      'Digit0': '0', 'Digit1': '1', 'Digit2': '2', 'Digit3': '3', 'Digit4': '4',
+      'Digit5': '5', 'Digit6': '6', 'Digit7': '7', 'Digit8': '8', 'Digit9': '9',
+      // 功能键
+      'F1': 'F1', 'F2': 'F2', 'F3': 'F3', 'F4': 'F4', 'F5': 'F5', 'F6': 'F6',
+      'F7': 'F7', 'F8': 'F8', 'F9': 'F9', 'F10': 'F10', 'F11': 'F11', 'F12': 'F12',
+      // 特殊键
+      'Space': 'Space',
+      'Enter': 'Enter',
+      'Tab': 'Tab',
+      'Escape': 'Escape',
+      'Backspace': 'Backspace',
+      'Delete': 'Delete',
+      'ArrowUp': 'Up',
+      'ArrowDown': 'Down',
+      'ArrowLeft': 'Left',
+      'ArrowRight': 'Right',
+      'Home': 'Home',
+      'End': 'End',
+      'PageUp': 'PageUp',
+      'PageDown': 'PageDown',
+      // 符号键
+      'Minus': '-',
+      'Equal': '=',
+      'BracketLeft': '[',
+      'BracketRight': ']',
+      'Backslash': '\\',
+      'Semicolon': ';',
+      'Quote': "'",
+      'Comma': ',',
+      'Period': '.',
+      'Slash': '/',
+      'Backquote': '`',
+      // 小键盘
+      'Numpad0': 'num0', 'Numpad1': 'num1', 'Numpad2': 'num2', 'Numpad3': 'num3',
+      'Numpad4': 'num4', 'Numpad5': 'num5', 'Numpad6': 'num6', 'Numpad7': 'num7',
+      'Numpad8': 'num8', 'Numpad9': 'num9',
+      'NumpadAdd': 'numadd',
+      'NumpadSubtract': 'numsub',
+      'NumpadMultiply': 'nummult',
+      'NumpadDivide': 'numdiv',
+      'NumpadDecimal': 'numdec',
+      'NumpadEnter': 'Enter'
+    };
+    
+    // 服务器信息
+    ipcRenderer.on('server-info', (event, info) => {
+      document.getElementById('server-addr').textContent = `${info.ip}:${info.port}`;
+    });
+    
+    // 快捷键加载
+    ipcRenderer.on('shortcut-loaded', (event, shortcut) => {
+      currentShortcutEl.textContent = formatShortcutForDisplay(shortcut) || '未设置';
+    });
+    
+    // 连接状态
+    ipcRenderer.on('connection-status', (event, connected) => {
+      const status = document.getElementById('status');
+      if (connected) {
+        status.textContent = '✓ 手机已连接';
+        status.className = 'status connected';
+      } else {
+        status.textContent = '等待手机连接...';
+        status.className = 'status disconnected';
+      }
+    });
+    
+    ipcRenderer.on('received-text', (event, text) => {
+      document.getElementById('last-input').textContent = text;
+    });
+    
+    ipcRenderer.on('shortcut-triggered', () => {
+      document.getElementById('last-input').textContent = '等待手机输入...';
+    });
+    
+    ipcRenderer.on('no-connection', () => {
+      alert('手机未连接！请先在手机 APP 中连接到电脑。');
+    });
+    
+    // 格式化快捷键用于显示（更友好的显示）
+    function formatShortcutForDisplay(shortcut) {
+      if (!shortcut) return '';
+      if (isMac) {
+        return shortcut
+          .replace(/Command/g, '⌘')
+          .replace(/Cmd/g, '⌘')
+          .replace(/Option/g, '⌥')
+          .replace(/Alt/g, '⌥')
+          .replace(/Shift/g, '⇧')
+          .replace(/Control/g, '⌃')
+          .replace(/Ctrl/g, '⌃');
+      }
+      return shortcut;
+    }
+    
+    // 显示消息
+    function showError(msg) {
+      errorMsg.textContent = msg;
+      errorMsg.classList.add('show');
+      successMsg.classList.remove('show');
+      setTimeout(() => errorMsg.classList.remove('show'), 5000);
+    }
+    
+    function showSuccess(msg) {
+      successMsg.textContent = msg;
+      successMsg.classList.add('show');
+      errorMsg.classList.remove('show');
+      setTimeout(() => successMsg.classList.remove('show'), 3000);
+    }
+    
+    // 录制快捷键
+    btnRecord.addEventListener('click', () => {
+      if (isRecording) {
+        stopRecording();
+      } else {
+        startRecording();
+      }
+    });
+    
+    function startRecording() {
+      isRecording = true;
+      btnRecord.textContent = '停止';
+      btnRecord.classList.remove('btn-secondary');
+      btnRecord.classList.add('btn-recording');
+      shortcutInput.classList.add('recording');
+      shortcutInput.value = '请按下快捷键...';
+      hintText.textContent = '按下你想要的快捷键组合（需要包含修饰键）';
+      shortcutInput.focus();
+    }
+    
+    function stopRecording() {
+      isRecording = false;
+      btnRecord.textContent = '录制';
+      btnRecord.classList.remove('btn-recording');
+      btnRecord.classList.add('btn-secondary');
+      shortcutInput.classList.remove('recording');
+      hintText.textContent = '点击"录制"按钮，然后按下你想要的快捷键组合';
+    }
+    
+    // 键盘事件处理
+    document.addEventListener('keydown', (e) => {
+      if (!isRecording) return;
+      
+      e.preventDefault();
+      e.stopPropagation();
+      
+      // 获取修饰键
+      const modifiers = [];
+      if (e.metaKey) modifiers.push(isMac ? 'Command' : 'Super');
+      if (e.ctrlKey) modifiers.push('Ctrl');
+      if (e.altKey) modifiers.push(isMac ? 'Option' : 'Alt');
+      if (e.shiftKey) modifiers.push('Shift');
+      
+      // 使用 e.code 获取实际按键（不受输入法影响）
+      const code = e.code;
+      
+      // 检查是否只按了修饰键
+      if (['MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight', 
+           'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight'].includes(code)) {
+        shortcutInput.value = modifiers.join('+') + '+...';
+        return;
+      }
+      
+      // 获取主键
+      const key = codeToKey[code];
+      if (!key) {
+        shortcutInput.value = '不支持的按键';
+        return;
+      }
+      
+      // 必须有修饰键
+      if (modifiers.length === 0) {
+        shortcutInput.value = '请同时按下修饰键（Ctrl/Cmd/Alt/Shift）';
+        return;
+      }
+      
+      // 组合快捷键
+      const shortcut = [...modifiers, key].join('+');
+      shortcutInput.value = shortcut;
+      shortcutInput.dataset.shortcut = shortcut; // 保存原始格式
+      stopRecording();
+    }, true);
+    
+    // 保存快捷键
+    btnSave.addEventListener('click', async () => {
+      const shortcut = shortcutInput.dataset.shortcut || shortcutInput.value.trim();
+      
+      if (!shortcut || shortcut.includes('...') || shortcut === '请按下快捷键...') {
+        showError('请先录制一个快捷键');
+        return;
+      }
+      
+      btnSave.disabled = true;
+      btnSave.textContent = '保存中...';
+      
+      try {
+        const result = await ipcRenderer.invoke('set-shortcut', shortcut);
+        
+        if (result.success) {
+          currentShortcutEl.textContent = formatShortcutForDisplay(shortcut);
+          shortcutInput.value = '';
+          shortcutInput.dataset.shortcut = '';
+          showSuccess('快捷键已保存！');
+        } else {
+          showError(result.error);
+        }
+      } catch (e) {
+        showError('保存失败: ' + e.message);
+      }
+      
+      btnSave.disabled = false;
+      btnSave.textContent = '保存';
+    });
+    
+    // 初始化
+    (async () => {
+      const config = await ipcRenderer.invoke('get-config');
+      if (config && config.shortcut) {
+        currentShortcutEl.textContent = formatShortcutForDisplay(config.shortcut);
+      }
+    })();
+  </script>
+</body>
+</html>
