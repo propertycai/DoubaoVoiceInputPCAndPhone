@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>远程输入</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: white;
+      height: 100vh;
+      padding: 20px;
+    }
+    .container { text-align: center; }
+    h1 { font-size: 24px; margin-bottom: 20px; }
+    .status {
+      padding: 10px 20px;
+      border-radius: 20px;
+      display: inline-block;
+      margin-bottom: 10px;
+      font-size: 14px;
+    }
+    .connected { background: #4CAF50; }
+    .disconnected { background: #f44336; }
+    .info {
+      background: rgba(255,255,255,0.2);
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 15px;
+      text-align: left;
+    }
+    .info p { margin: 5px 0; font-size: 13px; }
+    .info .label { opacity: 0.8; }
+    .last-text {
+      background: rgba(255,255,255,0.1);
+      padding: 10px;
+      border-radius: 8px;
+      min-height: 60px;
+      margin-top: 10px;
+      text-align: left;
+    }
+    .shortcut {
+      background: rgba(0,0,0,0.3);
+      padding: 5px 10px;
+      border-radius: 5px;
+      font-family: monospace;
+    }
+    .btn-row {
+      margin-top: 15px;
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+    }
+    .btn {
+      padding: 10px 20px;
+      background: rgba(255,255,255,0.2);
+      border: 1px solid rgba(255,255,255,0.3);
+      color: white;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .btn:hover {
+      background: rgba(255,255,255,0.3);
+    }
+    .btn-danger {
+      background: rgba(244,67,54,0.5);
+      border-color: rgba(244,67,54,0.7);
+    }
+    .btn-danger:hover {
+      background: rgba(244,67,54,0.7);
+    }
+    .android-status {
+      font-size: 12px;
+      margin-top: 5px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>📱 远程输入</h1>
+    
+    <div id="server-status" class="status disconnected">
+      正在连接服务器...
+    </div>
+    <div id="android-status" class="android-status">
+      手机: 未连接
+    </div>
+    
+    <div class="info">
+      <p class="label">服务器:</p>
+      <p id="server-addr">-</p>
+      <p class="label" style="margin-top: 10px;">快捷键:</p>
+      <p><span class="shortcut" id="shortcut">Ctrl+Shift+I</span></p>
+    </div>
+    
+    <div class="last-text">
+      <p style="font-size: 12px; opacity: 0.7;">最近收到:</p>
+      <p id="last-input">-</p>
+    </div>
+    
+    <div class="btn-row">
+      <button class="btn" id="reconnect-btn">重新连接</button>
+      <button class="btn" id="restart-btn">重启软件</button>
+      <button class="btn btn-danger" id="quit-btn">退出</button>
+    </div>
+  </div>
+
+  <script>
+    const { ipcRenderer } = require('electron');
+    
+    ipcRenderer.on('server-info', (event, info) => {
+      document.getElementById('server-addr').textContent = info.url;
+      
+      if (navigator.platform.includes('Mac')) {
+        document.getElementById('shortcut').textContent = 'Cmd+Shift+I';
+      }
+    });
+    
+    ipcRenderer.on('connection-status', (event, connected) => {
+      const status = document.getElementById('server-status');
+      if (connected) {
+        status.textContent = '✓ 已连接服务器';
+        status.className = 'status connected';
+      } else {
+        status.textContent = '未连接服务器';
+        status.className = 'status disconnected';
+      }
+    });
+    
+    ipcRenderer.on('android-status', (event, online) => {
+      const status = document.getElementById('android-status');
+      if (online) {
+        status.textContent = '手机: ✓ 已连接';
+        status.style.color = '#90EE90';
+      } else {
+        status.textContent = '手机: 未连接';
+        status.style.color = '#FFB6C1';
+      }
+    });
+    
+    ipcRenderer.on('received-text', (event, text) => {
+      document.getElementById('last-input').textContent = text;
+    });
+    
+    ipcRenderer.on('shortcut-triggered', () => {
+      document.getElementById('last-input').textContent = '等待手机输入...';
+    });
+    
+    ipcRenderer.on('no-connection', () => {
+      alert('未连接到服务器！');
+    });
+    
+    ipcRenderer.on('server-error', (event, message) => {
+      alert('错误: ' + message);
+    });
+    
+    document.getElementById('reconnect-btn').addEventListener('click', () => {
+      ipcRenderer.send('reconnect');
+    });
+    
+    document.getElementById('restart-btn').addEventListener('click', () => {
+      ipcRenderer.send('restart-app');
+    });
+    
+    document.getElementById('quit-btn').addEventListener('click', () => {
+      if (confirm('确定要退出程序吗？')) {
+        ipcRenderer.send('quit-app');
+      }
+    });
+  </script>
+</body>
+</html>
