@@ -13,6 +13,7 @@ data class HistoryItem(
 object HistoryManager {
     private const val PREF_NAME = "history"
     private const val KEY_HISTORY = "items"
+    private const val KEY_BACKUP = "backup"
     private const val MAX_ITEMS = 50
     
     private lateinit var prefs: SharedPreferences
@@ -64,7 +65,57 @@ object HistoryManager {
     }
     
     fun clear() {
+        // 清空前先备份
+        val currentItems = getItems()
+        if (currentItems.isNotEmpty()) {
+            saveBackup(currentItems)
+        }
         prefs.edit().remove(KEY_HISTORY).apply()
+    }
+    
+    fun undoClear(): Boolean {
+        val backup = getBackup()
+        if (backup.isNotEmpty()) {
+            saveItems(backup)
+            prefs.edit().remove(KEY_BACKUP).apply()
+            return true
+        }
+        return false
+    }
+    
+    fun hasBackup(): Boolean {
+        return getBackup().isNotEmpty()
+    }
+    
+    private fun getBackup(): List<HistoryItem> {
+        val json = prefs.getString(KEY_BACKUP, "[]") ?: "[]"
+        val result = mutableListOf<HistoryItem>()
+        
+        try {
+            val array = JSONArray(json)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                result.add(HistoryItem(
+                    text = obj.getString("text"),
+                    timestamp = obj.getLong("timestamp")
+                ))
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        
+        return result
+    }
+    
+    private fun saveBackup(items: List<HistoryItem>) {
+        val array = JSONArray()
+        items.forEach { item ->
+            val obj = JSONObject()
+            obj.put("text", item.text)
+            obj.put("timestamp", item.timestamp)
+            array.put(obj)
+        }
+        prefs.edit().putString(KEY_BACKUP, array.toString()).apply()
     }
     
     private fun saveItems(items: List<HistoryItem>) {

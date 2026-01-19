@@ -85,13 +85,42 @@
             android:layout_marginTop="8dp"
             android:textSize="15sp"/>
 
+        <!-- 清空和撤回按钮 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="12dp">
+
+            <Button
+                android:id="@+id/btn_clear"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:text="清空"
+                android:textSize="14sp"
+                android:layout_marginEnd="8dp"
+                android:backgroundTint="#999999"/>
+
+            <Button
+                android:id="@+id/btn_undo"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:text="撤销清空"
+                android:textSize="14sp"
+                android:backgroundTint="#FF9800"/>
+        </LinearLayout>
+
+        <!-- 发送按钮 -->
         <Button
             android:id="@+id/btn_send"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
+            android:layout_height="60dp"
             android:text="发送到电脑"
-            android:textSize="16sp"
-            android:layout_marginTop="12dp"/>
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:layout_marginTop="8dp"/>
     </LinearLayout>
 
     <!-- 历史记录区域 -->

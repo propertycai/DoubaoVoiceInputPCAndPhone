@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import okhttp3.*
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class WebSocketService : Service() {
     
@@ -35,13 +36,15 @@ class WebSocketService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var reconnectRunnable: Runnable? = null
     private var heartbeatRunnable: Runnable? = null
-    private var lastMessageTime = 0L
+    private var connectionTimeoutRunnable: Runnable? = null
+    private var registrationTimeoutRunnable: Runnable? = null
+    private val isWebSocketOpen = AtomicBoolean(false)
     
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
         .connectTimeout(10, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS) // 自动发送 ping
+        .pingInterval(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     
@@ -50,20 +53,19 @@ class WebSocketService : Service() {
         instance = this
         createNotificationChannel()
         acquireWakeLock()
-        Log.d(TAG, "Service created")
+        Log.d(TAG, "[Service] 创建")
     }
     
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        Log.d(TAG, "onStartCommand: $action")
-        
-        when (action) {
+        when (intent?.action) {
             "CONNECT" -> {
-                startForeground(NOTIFICATION_ID, createNotification("正在连接服务器..."))
+                Log.d(TAG, "[Service] 收到连接指令")
+                startForeground(NOTIFICATION_ID, createNotification("正在连接..."))
                 connect()
-                startHeartbeatCheck()
+                // 心跳会在注册成功后自动启动，这里不需要调用
             }
             "DISCONNECT" -> {
+                Log.d(TAG, "[Service] 收到断开指令")
                 disconnect()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -79,164 +81,258 @@ class WebSocketService : Service() {
         return START_STICKY
     }
     
-    private fun startHeartbeatCheck() {
+    private fun clearAllTimers() {
+        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        heartbeatRunnable?.let { handler.removeCallbacks(it) }
+        connectionTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        registrationTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        reconnectRunnable = null
+        heartbeatRunnable = null
+        connectionTimeoutRunnable = null
+        registrationTimeoutRunnable = null
+    }
+    
+    private fun updateStatus(connected: Boolean, pcOnline: Boolean) {
+        isConnected = connected
+        isPcOnline = pcOnline
+        
+        Log.d(TAG, "[状态] 服务器=$connected, PC=$pcOnline")
+        
+        val status = when {
+            !connected -> "已断开，重连中..."
+            pcOnline -> "已连接 (PC在线)"
+            else -> "已连接 (PC离线)"
+        }
+        updateNotification(status)
+        
+        handler.post {
+            onConnectionChanged?.invoke(connected)
+            onPcStatusChanged?.invoke(pcOnline)
+        }
+    }
+    
+    private fun startHeartbeat() {
         heartbeatRunnable?.let { handler.removeCallbacks(it) }
         
         heartbeatRunnable = object : Runnable {
             override fun run() {
-                val now = System.currentTimeMillis()
-                // 如果超过40秒没收到任何消息，认为连接断开
-                if (isConnected && now - lastMessageTime > 40000) {
-                    Log.w(TAG, "心跳超时，重新连接")
-                    handleDisconnect()
+                // 检查连接状态
+                if (!isConnected || !isWebSocketOpen.get()) {
+                    Log.w(TAG, "[心跳] 连接异常，触发重连")
+                    updateStatus(false, false)
+                    // 停止心跳，让重连逻辑接管
+                    heartbeatRunnable?.let { handler.removeCallbacks(it) }
+                    heartbeatRunnable = null
                     scheduleReconnect()
+                    return
                 }
-                
-                // 每10秒检查一次
-                handler.postDelayed(this, 10000)
+                handler.postDelayed(this, 20000)
             }
         }
         
-        handler.postDelayed(heartbeatRunnable!!, 10000)
+        handler.postDelayed(heartbeatRunnable!!, 20000)
     }
     
     private fun connect() {
-        webSocket?.cancel()
-        webSocket = null
+        // 关闭旧连接
+        if (webSocket != null) {
+            Log.d(TAG, "[连接] 关闭旧连接")
+            try {
+                webSocket?.cancel()
+            } catch (e: Exception) {
+                Log.e(TAG, "[连接] 关闭旧连接失败", e)
+            }
+            webSocket = null
+        }
         
-        Log.d(TAG, "Connecting to $SERVER_URL")
+        isWebSocketOpen.set(false)
+        clearAllTimers()
         
-        val request = Request.Builder()
-            .url(SERVER_URL)
-            .build()
+        Log.d(TAG, "[连接] 开始连接: $SERVER_URL")
+        updateStatus(false, false)
         
-        lastMessageTime = System.currentTimeMillis()
+        val request = Request.Builder().url(SERVER_URL).build()
+        
+        // 设置连接超时
+        connectionTimeoutRunnable = Runnable {
+            Log.e(TAG, "[连接] 超时 (10秒)")
+            clearAllTimers()  // ✅ 清理所有定时器
+            try {
+                webSocket?.cancel()
+            } catch (e: Exception) {}
+            webSocket = null
+            isWebSocketOpen.set(false)
+            scheduleReconnect()
+        }
+        handler.postDelayed(connectionTimeoutRunnable!!, 10000)
         
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                Log.d(TAG, "WebSocket opened, registering as android")
-                lastMessageTime = System.currentTimeMillis()
+                Log.d(TAG, "[WebSocket] 已打开")
+                isWebSocketOpen.set(true)
                 
-                // 注册为 Android 客户端
-                val success = webSocket.send(JSONObject().apply {
+                // 取消连接超时
+                connectionTimeoutRunnable?.let { handler.removeCallbacks(it) }
+                connectionTimeoutRunnable = null
+                
+                // 发送注册消息
+                val registerMsg = JSONObject().apply {
                     put("type", "register")
                     put("client", "android")
-                }.toString())
+                }.toString()
+                
+                val success = webSocket.send(registerMsg)
+                Log.d(TAG, "[WebSocket] 发送注册: $success")
                 
                 if (!success) {
-                    Log.e(TAG, "Failed to send register message")
-                    handleDisconnect()
+                    Log.e(TAG, "[WebSocket] 注册发送失败")
+                    isWebSocketOpen.set(false)
+                    clearAllTimers()
+                    try {
+                        webSocket.cancel()
+                    } catch (e: Exception) {}
                     scheduleReconnect()
+                } else {
+                    Log.d(TAG, "[WebSocket] 注册消息已发送，等待服务器确认")
+                    
+                    // 设置注册超时（5秒）
+                    registrationTimeoutRunnable = Runnable {
+                        Log.e(TAG, "[WebSocket] 注册超时，未收到服务器确认")
+                        isWebSocketOpen.set(false)
+                        clearAllTimers()
+                        try {
+                            webSocket.cancel()
+                        } catch (e: Exception) {}
+                        scheduleReconnect()
+                    }
+                    handler.postDelayed(registrationTimeoutRunnable!!, 5000)
                 }
             }
             
             override fun onMessage(webSocket: WebSocket, text: String) {
-                Log.d(TAG, "Message received: $text")
-                lastMessageTime = System.currentTimeMillis()
+                Log.d(TAG, "[WebSocket] 收到消息: ${text.take(100)}")
                 
                 try {
                     val json = JSONObject(text)
                     when (json.optString("type")) {
                         "registered" -> {
-                            isConnected = true
-                            isPcOnline = json.optBoolean("pc_online", false)
-                            updateNotification(if (isPcOnline) "已连接 (电脑在线)" else "已连接 (电脑离线)")
-                            handler.post { 
-                                onConnectionChanged?.invoke(true)
-                                onPcStatusChanged?.invoke(isPcOnline)
-                            }
+                            val pcOnline = json.optBoolean("pc_online", false)
+                            Log.d(TAG, "[WebSocket] 注册成功, PC=$pcOnline")
+                            
+                            // 清除注册超时
+                            registrationTimeoutRunnable?.let { handler.removeCallbacks(it) }
+                            registrationTimeoutRunnable = null
+                            
+                            updateStatus(true, pcOnline)
+                            // 注册成功后启动心跳
+                            startHeartbeat()
                         }
                         "pc_status" -> {
-                            isPcOnline = json.optBoolean("online", false)
-                            updateNotification(if (isPcOnline) "已连接 (电脑在线)" else "已连接 (电脑离线)")
-                            handler.post { onPcStatusChanged?.invoke(isPcOnline) }
+                            val online = json.optBoolean("online", false)
+                            Log.d(TAG, "[WebSocket] PC状态变化: $online")
+                            updateStatus(isConnected, online)
                         }
                         "wake" -> {
+                            Log.d(TAG, "[WebSocket] 收到唤醒信号")
                             wakeUpActivity()
                         }
                         "error" -> {
-                            Log.e(TAG, "Server error: ${json.optString("message")}")
+                            val msg = json.optString("message", "")
+                            Log.e(TAG, "[WebSocket] 服务器错误: $msg")
                         }
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Parse error", e)
+                    Log.e(TAG, "[WebSocket] 解析消息失败", e)
                 }
             }
             
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.e(TAG, "WebSocket failure: ${t.message}")
-                handleDisconnect()
+                Log.e(TAG, "[WebSocket] 连接失败: ${t.message}")
+                isWebSocketOpen.set(false)
+                clearAllTimers()  // ✅ 清理所有定时器
+                updateStatus(false, false)
                 scheduleReconnect()
             }
             
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                Log.d(TAG, "WebSocket closing: $code $reason")
+                Log.d(TAG, "[WebSocket] 正在关闭: $code $reason")
                 webSocket.close(1000, null)
             }
             
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                Log.d(TAG, "WebSocket closed: $code $reason")
-                handleDisconnect()
+                Log.d(TAG, "[WebSocket] 已关闭: $code $reason")
+                isWebSocketOpen.set(false)
+                clearAllTimers()  // ✅ 清理所有定时器
+                updateStatus(false, false)
                 scheduleReconnect()
             }
         })
     }
     
-    private fun handleDisconnect() {
-        isConnected = false
-        isPcOnline = false
-        updateNotification("已断开，正在重连...")
-        handler.post { 
-            onConnectionChanged?.invoke(false)
-            onPcStatusChanged?.invoke(false)
-        }
-    }
-    
     private fun scheduleReconnect() {
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
+        if (reconnectRunnable != null) {
+            Log.d(TAG, "[重连] 已有重连任务，跳过")
+            return
+        }
         
+        Log.d(TAG, "[重连] 2秒后重连")
         reconnectRunnable = Runnable {
-            Log.d(TAG, "Attempting reconnect...")
+            reconnectRunnable = null
             connect()
         }
-        handler.postDelayed(reconnectRunnable!!, 2000) // 2秒后重连
+        handler.postDelayed(reconnectRunnable!!, 2000)
     }
     
     private fun disconnect() {
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
-        heartbeatRunnable?.let { handler.removeCallbacks(it) }
-        webSocket?.close(1000, "User disconnect")
-        webSocket = null
-        isConnected = false
-        isPcOnline = false
-        handler.post { 
-            onConnectionChanged?.invoke(false)
-            onPcStatusChanged?.invoke(false)
+        Log.d(TAG, "[断开] 主动断开连接")
+        clearAllTimers()
+        
+        try {
+            webSocket?.close(1000, "User disconnect")
+        } catch (e: Exception) {
+            Log.e(TAG, "[断开] 关闭失败", e)
         }
+        
+        webSocket = null
+        isWebSocketOpen.set(false)
+        updateStatus(false, false)
     }
     
     private fun sendText(text: String) {
-        if (isConnected && webSocket != null) {
-            val json = JSONObject()
-            json.put("type", "text")
-            json.put("content", text)
-            val sent = webSocket?.send(json.toString()) ?: false
-            Log.d(TAG, "Send text result: $sent")
-            
-            if (!sent) {
-                Log.e(TAG, "Failed to send text, reconnecting...")
-                handleDisconnect()
-                scheduleReconnect()
-            }
+        if (!isConnected || !isWebSocketOpen.get()) {
+            Log.w(TAG, "[发送] 未连接，无法发送")
+            return
+        }
+        
+        val ws = webSocket
+        if (ws == null) {
+            Log.w(TAG, "[发送] WebSocket为空")
+            return
+        }
+        
+        val json = JSONObject()
+        json.put("type", "text")
+        json.put("content", text)
+        
+        val sent = ws.send(json.toString())
+        Log.d(TAG, "[发送] 发送文字: $sent, 长度=${text.length}")
+        
+        if (!sent) {
+            Log.e(TAG, "[发送] 发送失败，触发重连")
+            isWebSocketOpen.set(false)
+            clearAllTimers()  // ✅ 清理所有定时器
+            updateStatus(false, false)
+            try {
+                ws.cancel()
+            } catch (e: Exception) {}
+            scheduleReconnect()
         }
     }
     
     private fun wakeUpActivity() {
-        Log.d(TAG, "Waking up activity")
+        Log.d(TAG, "[唤醒] 启动Activity")
         val intent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or 
-                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                    Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
             putExtra("wake_up", true)
         }
         startActivity(intent)
@@ -247,14 +343,12 @@ class WebSocketService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "远程输入服务",
+                "远程输入",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "保持与服务器的连接"
                 setShowBadge(false)
             }
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(channel)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
     
@@ -272,42 +366,45 @@ class WebSocketService : Service() {
             .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
     }
     
     private fun updateNotification(content: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, createNotification(content))
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, createNotification(content))
     }
     
     private fun acquireWakeLock() {
         val powerManager = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
-            "RemoteInput::WebSocketWakeLock"
+            "RemoteInput::WakeLock"
         )
         wakeLock?.acquire(24 * 60 * 60 * 1000L)
     }
     
     override fun onDestroy() {
-        Log.d(TAG, "Service destroyed")
+        Log.d(TAG, "[Service] 销毁")
         super.onDestroy()
-        reconnectRunnable?.let { handler.removeCallbacks(it) }
-        heartbeatRunnable?.let { handler.removeCallbacks(it) }
+        clearAllTimers()
         wakeLock?.release()
-        webSocket?.cancel()
+        
+        try {
+            webSocket?.cancel()
+        } catch (e: Exception) {}
+        
+        webSocket = null
+        isWebSocketOpen.set(false)
         instance = null
     }
     
     override fun onTaskRemoved(rootIntent: Intent?) {
-        Log.d(TAG, "Task removed, restarting service")
         super.onTaskRemoved(rootIntent)
+        Log.d(TAG, "[Service] 任务移除，重启服务")
         
-        // 任务被移除时重启服务
         val restartIntent = Intent(applicationContext, WebSocketService::class.java).apply {
             action = "CONNECT"
         }
+        
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             applicationContext.startForegroundService(restartIntent)
         } else {

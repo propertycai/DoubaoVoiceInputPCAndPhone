@@ -24,6 +24,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etInput: EditText
     private lateinit var btnConnect: Button
     private lateinit var btnSend: Button
+    private lateinit var btnClear: Button
+    private lateinit var btnUndo: Button
     private lateinit var tvStatus: TextView
     private lateinit var tvPcStatus: TextView
     private lateinit var rvHistory: RecyclerView
@@ -84,6 +86,8 @@ class MainActivity : AppCompatActivity() {
         etInput = findViewById(R.id.et_input)
         btnConnect = findViewById(R.id.btn_connect)
         btnSend = findViewById(R.id.btn_send)
+        btnClear = findViewById(R.id.btn_clear)
+        btnUndo = findViewById(R.id.btn_undo)
         tvStatus = findViewById(R.id.tv_status)
         tvPcStatus = findViewById(R.id.tv_pc_status)
         rvHistory = findViewById(R.id.rv_history)
@@ -102,6 +106,25 @@ class MainActivity : AppCompatActivity() {
         
         btnSend.setOnClickListener {
             sendText()
+        }
+        
+        btnClear.setOnClickListener {
+            etInput.setText("")
+            Toast.makeText(this, "已清空输入框", Toast.LENGTH_SHORT).show()
+        }
+        
+        btnUndo.setOnClickListener {
+            if (HistoryManager.hasBackup()) {
+                val restored = HistoryManager.undoClear()
+                if (restored) {
+                    refreshHistory()
+                    Toast.makeText(this, "已恢复历史记录", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "恢复失败", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                Toast.makeText(this, "没有可恢复的记录", Toast.LENGTH_SHORT).show()
+            }
         }
         
         tvClearHistory.setOnClickListener {
