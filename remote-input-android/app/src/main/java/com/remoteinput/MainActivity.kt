@@ -325,7 +325,9 @@ class MainActivity : AppCompatActivity() {
     }
     
     private fun updatePcList(pcs: List<PcInfo>) {
-        pcAdapter.setPcs(pcs)
+        // 默认全选所有PC
+        val pcsWithSelection = pcs.map { it.copy(selected = true) }
+        pcAdapter.setPcs(pcsWithSelection)
         
         if (pcs.isEmpty()) {
             rvPcs.visibility = View.GONE
