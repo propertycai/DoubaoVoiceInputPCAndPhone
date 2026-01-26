@@ -45,15 +45,57 @@
                 android:textSize="13sp"
                 android:minWidth="70dp"/>
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- 电脑列表区域 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp"
+        android:layout_marginTop="8dp"
+        android:background="#FFFFFF"
+        android:elevation="2dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="💻 在线电脑"
+                android:textSize="14sp"
+                android:textColor="#666666"/>
+
+            <TextView
+                android:id="@+id/tv_select_all"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="全选"
+                android:textSize="13sp"
+                android:textColor="#667eea"
+                android:padding="4dp"/>
+        </LinearLayout>
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rv_pcs"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:maxHeight="120dp"/>
 
         <TextView
-            android:id="@+id/tv_pc_status"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="电脑: 离线"
+            android:id="@+id/tv_no_pc"
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:gravity="center"
+            android:text="暂无在线电脑"
             android:textSize="13sp"
-            android:textColor="#999999"
-            android:layout_marginTop="4dp"/>
+            android:textColor="#BBBBBB"
+            android:visibility="visible"/>
     </LinearLayout>
 
     <!-- 输入区域 -->
@@ -73,54 +115,149 @@
             android:textSize="14sp"
             android:textColor="#666666"/>
 
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="8dp">
+
+            <Button
+                android:id="@+id/btn_clear"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:text="清空"
+                android:textSize="14sp"
+                android:layout_marginEnd="4dp"/>
+
+            <Button
+                android:id="@+id/btn_undo"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:text="撤回"
+                android:textSize="14sp"
+                android:layout_marginEnd="4dp"/>
+
+            <Button
+                android:id="@+id/btn_send"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="2"
+                android:text="发送到电脑"
+                android:textSize="16sp"/>
+        </LinearLayout>
+
         <EditText
             android:id="@+id/et_input"
             android:layout_width="match_parent"
             android:layout_height="100dp"
+            android:layout_marginTop="8dp"
             android:hint="在这里输入要发送到电脑的文字..."
             android:inputType="textMultiLine"
             android:gravity="top"
             android:background="@android:drawable/edit_text"
             android:padding="12dp"
-            android:layout_marginTop="8dp"
             android:textSize="15sp"/>
 
-        <!-- 清空和撤回按钮 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:layout_marginTop="12dp">
+            android:orientation="vertical"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="4dp">
 
-            <Button
-                android:id="@+id/btn_clear"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:text="清空"
-                android:textSize="14sp"
-                android:layout_marginEnd="8dp"
-                android:backgroundTint="#999999"/>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:layout_marginBottom="3dp">
 
-            <Button
-                android:id="@+id/btn_undo"
-                android:layout_width="0dp"
-                android:layout_height="44dp"
-                android:layout_weight="1"
-                android:text="撤销清空"
-                android:textSize="14sp"
-                android:backgroundTint="#FF9800"/>
+                <Button
+                    android:id="@+id/btn_select_all"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="全选"
+                    android:textSize="11sp"
+                    android:backgroundTint="#888888"
+                    android:textColor="#FFFFFF"
+                    android:gravity="center"
+                    android:padding="2dp"
+                    android:layout_marginEnd="3dp"/>
+
+                <Button
+                    android:id="@+id/btn_select_copy"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="全选\n复制"
+                    android:textSize="10sp"
+                    android:backgroundTint="#888888"
+                    android:textColor="#FFFFFF"
+                    android:gravity="center"
+                    android:padding="2dp"
+                    android:layout_marginEnd="3dp"/>
+
+                <Button
+                    android:id="@+id/btn_select_cut"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="全选\n剪切"
+                    android:textSize="10sp"
+                    android:backgroundTint="#888888"
+                    android:textColor="#FFFFFF"
+                    android:gravity="center"
+                    android:padding="2dp"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <Button
+                    android:id="@+id/btn_copy"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="复制"
+                    android:textSize="11sp"
+                    android:backgroundTint="#888888"
+                    android:textColor="#FFFFFF"
+                    android:gravity="center"
+                    android:padding="2dp"
+                    android:layout_marginEnd="3dp"/>
+
+                <Button
+                    android:id="@+id/btn_cut"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="剪切"
+                    android:textSize="11sp"
+                    android:backgroundTint="#888888"
+                    android:textColor="#FFFFFF"
+                    android:gravity="center"
+                    android:padding="2dp"
+                    android:layout_marginEnd="3dp"/>
+
+                <Button
+                    android:id="@+id/btn_paste"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="粘贴"
+                    android:textSize="11sp"
+                    android:backgroundTint="#888888"
+                    android:textColor="#FFFFFF"
+                    android:gravity="center"
+                    android:padding="2dp"/>
+            </LinearLayout>
         </LinearLayout>
-
-        <!-- 发送按钮 -->
-        <Button
-            android:id="@+id/btn_send"
-            android:layout_width="match_parent"
-            android:layout_height="60dp"
-            android:text="发送到电脑"
-            android:textSize="18sp"
-            android:textStyle="bold"
-            android:layout_marginTop="8dp"/>
     </LinearLayout>
 
     <!-- 历史记录区域 -->

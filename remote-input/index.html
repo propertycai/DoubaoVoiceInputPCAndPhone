@@ -11,6 +11,8 @@
       color: white;
       height: 100vh;
       padding: 20px;
+      overflow: hidden;
+      -webkit-app-region: no-drag;
     }
     .container { text-align: center; }
     h1 { font-size: 24px; margin-bottom: 20px; }
@@ -84,15 +86,14 @@
     <div id="server-status" class="status disconnected">
       正在连接服务器...
     </div>
-    <div id="android-status" class="android-status">
-      手机: 未连接
-    </div>
     
     <div class="info">
       <p class="label">服务器:</p>
       <p id="server-addr">-</p>
       <p class="label" style="margin-top: 10px;">快捷键:</p>
       <p><span class="shortcut" id="shortcut">Ctrl+Shift+I</span></p>
+      <p class="label" style="margin-top: 10px;">在线手机:</p>
+      <p id="android-count" style="color: #90EE90;">0 台</p>
     </div>
     
     <div class="last-text">
@@ -129,14 +130,15 @@
       }
     });
     
-    ipcRenderer.on('android-status', (event, online) => {
-      const status = document.getElementById('android-status');
-      if (online) {
-        status.textContent = '手机: ✓ 已连接';
-        status.style.color = '#90EE90';
+    ipcRenderer.on('android-list', (event, androids) => {
+      const count = document.getElementById('android-count');
+      const num = androids.length;
+      if (num > 0) {
+        count.textContent = `${num} 台在线`;
+        count.style.color = '#90EE90';
       } else {
-        status.textContent = '手机: 未连接';
-        status.style.color = '#FFB6C1';
+        count.textContent = '0 台';
+        count.style.color = '#FFB6C1';
       }
     });
     

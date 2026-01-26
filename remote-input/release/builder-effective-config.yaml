@@ -1,0 +1,21 @@
+directories:
+  output: release
+  buildResources: build
+appId: com.remoteinput.desktop
+productName: 远程输入
+files:
+  - filter:
+      - '**/*'
+      - paste-win.ps1
+mac:
+  category: public.app-category.utilities
+  target: dmg
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+electronVersion: 27.3.11

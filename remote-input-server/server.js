@@ -2,71 +2,76 @@ const WebSocket = require('ws');
 
 const PORT = 8765;
 
-const clients = {
-  pc: null,
-  android: null
-};
+// 存储所有连接的客户端
+const pcClients = new Map(); // key: clientId, value: { ws, name, ip, lastSeen }
+const androidClients = new Map(); // key: clientId, value: { ws, ip, lastSeen }
 
-const wss = new WebSocket.Server({ 
-  port: PORT, 
-  host: '0.0.0.0',
-  clientTracking: true,
-  perMessageDeflate: false
-});
+const wss = new WebSocket.Server({ port: PORT, host: '0.0.0.0' });
 
-console.log(`[服务器] 启动成功`);
-console.log(`[服务器] 监听端口: ${PORT}`);
-console.log(`[服务器] 外网地址: ws://8.140.215.141:${PORT}`);
+console.log(`WebSocket 服务器启动: ws://0.0.0.0:${PORT}`);
+console.log(`外网地址: ws://8.140.215.141:${PORT}`);
 
-function cleanupConnection(ws) {
-  if (ws.heartbeatInterval) {
-    clearInterval(ws.heartbeatInterval);
-    ws.heartbeatInterval = null;
-  }
+function generateClientId() {
+  return Date.now().toString(36) + Math.random().toString(36).substr(2);
 }
 
-function startHeartbeat(ws) {
-  cleanupConnection(ws);
-  
-  ws.isAlive = true;
-  
-  ws.heartbeatInterval = setInterval(() => {
-    if (ws.readyState === WebSocket.OPEN) {
-      if (ws.isAlive === false) {
-        console.log(`[服务器] ${ws.clientType} 心跳超时，断开`);
-        cleanupConnection(ws);
-        return ws.terminate();
-      }
-      ws.isAlive = false;
-      ws.ping();
-    } else {
-      cleanupConnection(ws);
+function getPcList() {
+  const list = [];
+  pcClients.forEach((client, id) => {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      list.push({
+        id: id,
+        name: client.name,
+        ip: client.ip,
+        online: true
+      });
     }
-  }, 20000);
+  });
+  return list;
 }
 
-function safeSend(ws, data) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    try {
-      ws.send(JSON.stringify(data));
-      return true;
-    } catch (e) {
-      console.error(`[服务器] 发送失败:`, e.message);
-      return false;
+function getAndroidList() {
+  const list = [];
+  androidClients.forEach((client, id) => {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      list.push({
+        id: id,
+        ip: client.ip,
+        online: true
+      });
     }
-  }
-  return false;
+  });
+  return list;
+}
+
+function broadcastPcList() {
+  const pcList = getPcList();
+  const message = JSON.stringify({ type: 'pc_list', pcs: pcList });
+  
+  androidClients.forEach((client) => {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(message);
+    }
+  });
+}
+
+function broadcastAndroidList() {
+  const androidList = getAndroidList();
+  const message = JSON.stringify({ type: 'android_list', androids: androidList });
+  
+  pcClients.forEach((client) => {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(message);
+    }
+  });
 }
 
 wss.on('connection', (ws, req) => {
   const ip = req.socket.remoteAddress;
-  console.log(`[服务器] 新连接: ${ip}`);
+  console.log(`新连接来自: ${ip}`);
   
-  ws.isAlive = true;
-  
-  ws.on('pong', () => {
-    ws.isAlive = true;
-  });
+  let clientId = null;
+  let clientType = null;
   
   ws.on('message', (message) => {
     try {
@@ -75,199 +80,180 @@ wss.on('connection', (ws, req) => {
       switch (data.type) {
         case 'register':
           if (data.client === 'pc') {
-            // 清理旧 PC 连接
-            if (clients.pc && clients.pc !== ws) {
-              console.log(`[服务器] 清理旧 PC 连接`);
-              cleanupConnection(clients.pc);
-              try {
-                clients.pc.terminate();
-              } catch (e) {}
-            }
+            clientId = data.clientId || generateClientId();
+            clientType = 'pc';
             
-            clients.pc = ws;
+            const pcName = data.name || `电脑-${clientId.substr(0, 6)}`;
+            
+            pcClients.set(clientId, {
+              ws: ws,
+              name: pcName,
+              ip: ip,
+              lastSeen: Date.now()
+            });
+            
+            ws.clientId = clientId;
             ws.clientType = 'pc';
-            console.log(`[服务器] PC 已注册`);
             
-            startHeartbeat(ws);
+            console.log(`PC 客户端已注册: ${pcName} (${clientId})`);
             
-            const androidOnline = clients.android && clients.android.readyState === WebSocket.OPEN;
-            console.log(`[服务器] 通知 PC: Android ${androidOnline ? '在线' : '离线'}`);
-            
-            const sent = safeSend(ws, { 
+            ws.send(JSON.stringify({ 
               type: 'registered', 
               client: 'pc',
-              android_online: androidOnline
-            });
+              clientId: clientId,
+              name: pcName,
+              androids: getAndroidList()
+            }));
             
-            if (!sent) {
-              console.error(`[服务器] PC 注册响应发送失败`);
-              clients.pc = null;  // 清除引用
-              cleanupConnection(ws);
-              ws.terminate();
-              return;
-            }
-            
-            // 通知 Android
-            if (clients.android && clients.android.readyState === WebSocket.OPEN) {
-              console.log(`[服务器] 通知 Android: PC 在线`);
-              const sent = safeSend(clients.android, { type: 'pc_status', online: true });
-              if (!sent) {
-                console.error(`[服务器] 通知 Android 失败，清理 Android 连接`);
-                cleanupConnection(clients.android);
-                try {
-                  clients.android.terminate();
-                } catch (e) {}
-                clients.android = null;
-              }
-            }
+            // 通知所有 Android 更新 PC 列表
+            broadcastPcList();
             
           } else if (data.client === 'android') {
-            // 清理旧 Android 连接
-            if (clients.android && clients.android !== ws) {
-              console.log(`[服务器] 清理旧 Android 连接`);
-              cleanupConnection(clients.android);
-              try {
-                clients.android.terminate();
-              } catch (e) {}
-            }
+            clientId = data.clientId || generateClientId();
+            clientType = 'android';
             
-            clients.android = ws;
-            ws.clientType = 'android';
-            console.log(`[服务器] Android 已注册`);
-            
-            startHeartbeat(ws);
-            
-            const pcOnline = clients.pc && clients.pc.readyState === WebSocket.OPEN;
-            console.log(`[服务器] 通知 Android: PC ${pcOnline ? '在线' : '离线'}`);
-            
-            const sent = safeSend(ws, { 
-              type: 'registered', 
-              client: 'android',
-              pc_online: pcOnline
+            androidClients.set(clientId, {
+              ws: ws,
+              ip: ip,
+              lastSeen: Date.now()
             });
             
-            if (!sent) {
-              console.error(`[服务器] Android 注册响应发送失败`);
-              clients.android = null;  // 清除引用
-              cleanupConnection(ws);
-              ws.terminate();
-              return;
-            }
+            ws.clientId = clientId;
+            ws.clientType = 'android';
             
-            // 通知 PC
-            if (clients.pc && clients.pc.readyState === WebSocket.OPEN) {
-              console.log(`[服务器] 通知 PC: Android 在线`);
-              const sent = safeSend(clients.pc, { type: 'android_status', online: true });
-              if (!sent) {
-                console.error(`[服务器] 通知 PC 失败，清理 PC 连接`);
-                cleanupConnection(clients.pc);
-                try {
-                  clients.pc.terminate();
-                } catch (e) {}
-                clients.pc = null;
-              }
-            }
+            console.log(`Android 客户端已注册: ${clientId}`);
+            
+            ws.send(JSON.stringify({ 
+              type: 'registered', 
+              client: 'android',
+              clientId: clientId,
+              pcs: getPcList()
+            }));
+            
+            // 通知所有 PC 更新 Android 列表
+            broadcastAndroidList();
           }
           break;
           
         case 'wake':
-          if (clients.android && clients.android.readyState === WebSocket.OPEN) {
-            const sent = safeSend(clients.android, { type: 'wake' });
-            if (sent) {
-              console.log(`[服务器] 转发唤醒信号 -> Android`);
-            } else {
-              console.error(`[服务器] 唤醒信号发送失败`);
-            }
+          // PC 请求唤醒 Android
+          if (androidClients.size > 0) {
+            androidClients.forEach((client) => {
+              if (client.ws.readyState === WebSocket.OPEN) {
+                client.ws.send(JSON.stringify({ 
+                  type: 'wake',
+                  from: clientId 
+                }));
+              }
+            });
+            console.log('已发送唤醒信号到所有 Android');
           } else {
-            console.log(`[服务器] Android 离线，无法唤醒`);
-            const sent = safeSend(ws, { type: 'error', message: 'Android 未连接' });
-            if (!sent) {
-              console.error(`[服务器] 发送错误消息失败，连接可能已断开`);
-            }
+            ws.send(JSON.stringify({ type: 'error', message: 'Android 未连接' }));
           }
           break;
           
         case 'text':
-          if (clients.pc && clients.pc.readyState === WebSocket.OPEN) {
-            const sent = safeSend(clients.pc, { type: 'text', content: data.content });
-            if (sent) {
-              console.log(`[服务器] 转发文字 -> PC: ${data.content.substring(0, 30)}...`);
-            } else {
-              console.error(`[服务器] 文字转发失败`);
-              const sent = safeSend(ws, { type: 'error', message: 'PC 发送失败' });
-              if (!sent) {
-                console.error(`[服务器] 发送错误消息失败，连接可能已断开`);
-              }
+          // Android 发送文字到指定的 PC
+          const targetPcs = data.targets || []; // 目标 PC 的 clientId 数组
+          
+          if (targetPcs.length === 0) {
+            ws.send(JSON.stringify({ type: 'error', message: '未选择目标电脑' }));
+            break;
+          }
+          
+          let successCount = 0;
+          targetPcs.forEach((targetId) => {
+            const targetPc = pcClients.get(targetId);
+            if (targetPc && targetPc.ws.readyState === WebSocket.OPEN) {
+              targetPc.ws.send(JSON.stringify({ 
+                type: 'text', 
+                content: data.content 
+              }));
+              successCount++;
             }
-          } else {
-            console.log(`[服务器] PC 离线，无法发送`);
-            const sent = safeSend(ws, { type: 'error', message: 'PC 未连接' });
-            if (!sent) {
-              console.error(`[服务器] 发送错误消息失败，连接可能已断开`);
+          });
+          
+          console.log(`已转发文字到 ${successCount}/${targetPcs.length} 台电脑`);
+          
+          ws.send(JSON.stringify({ 
+            type: 'text_sent', 
+            success: successCount,
+            total: targetPcs.length 
+          }));
+          break;
+          
+        case 'ping':
+          ws.send(JSON.stringify({ type: 'pong' }));
+          
+          // 更新最后活跃时间
+          if (clientType === 'pc' && clientId) {
+            const client = pcClients.get(clientId);
+            if (client) {
+              client.lastSeen = Date.now();
+            }
+          } else if (clientType === 'android' && clientId) {
+            const client = androidClients.get(clientId);
+            if (client) {
+              client.lastSeen = Date.now();
             }
           }
           break;
       }
     } catch (e) {
-      console.error(`[服务器] 解析消息失败:`, e.message);
+      console.error('解析消息失败:', e);
     }
   });
   
   ws.on('close', () => {
-    console.log(`[服务器] 连接断开: ${ws.clientType || 'unknown'}`);
+    console.log(`连接断开: ${clientType || 'unknown'} (${clientId || 'unknown'})`);
     
-    cleanupConnection(ws);
-    
-    // 只有已注册的客户端才需要通知对方
-    if (ws.clientType === 'pc' && clients.pc === ws) {
-      clients.pc = null;
-      if (clients.android && clients.android.readyState === WebSocket.OPEN) {
-        console.log(`[服务器] 通知 Android: PC 离线`);
-        const sent = safeSend(clients.android, { type: 'pc_status', online: false });
-        if (!sent) {
-          console.error(`[服务器] 通知 Android 失败，清理 Android 连接`);
-          cleanupConnection(clients.android);
-          try {
-            clients.android.terminate();
-          } catch (e) {}
-          clients.android = null;
-        }
-      }
-    } else if (ws.clientType === 'android' && clients.android === ws) {
-      clients.android = null;
-      if (clients.pc && clients.pc.readyState === WebSocket.OPEN) {
-        console.log(`[服务器] 通知 PC: Android 离线`);
-        const sent = safeSend(clients.pc, { type: 'android_status', online: false });
-        if (!sent) {
-          console.error(`[服务器] 通知 PC 失败，清理 PC 连接`);
-          cleanupConnection(clients.pc);
-          try {
-            clients.pc.terminate();
-          } catch (e) {}
-          clients.pc = null;
-        }
-      }
+    if (clientType === 'pc' && clientId) {
+      pcClients.delete(clientId);
+      // 通知所有 Android 更新 PC 列表
+      broadcastPcList();
+    } else if (clientType === 'android' && clientId) {
+      androidClients.delete(clientId);
+      // 通知所有 PC 更新 Android 列表
+      broadcastAndroidList();
     }
   });
   
   ws.on('error', (err) => {
-    console.error(`[服务器] WebSocket 错误 (${ws.clientType}):`, err.message);
-    cleanupConnection(ws);
+    console.error('WebSocket 错误:', err);
   });
 });
 
-wss.on('error', (err) => {
-  console.error(`[服务器] 服务器错误:`, err);
-});
-
-// 进程退出时清理
-process.on('SIGINT', () => {
-  console.log(`[服务器] 收到退出信号，清理连接...`);
-  wss.clients.forEach((ws) => {
-    cleanupConnection(ws);
-    ws.close();
+// 定期清理断开的连接
+setInterval(() => {
+  const now = Date.now();
+  const timeout = 90000; // 90秒超时，给足够的时间
+  
+  let pcChanged = false;
+  let androidChanged = false;
+  
+  pcClients.forEach((client, id) => {
+    if (client.ws.readyState !== WebSocket.OPEN || now - client.lastSeen > timeout) {
+      console.log(`清理断开的 PC: ${id}`);
+      pcClients.delete(id);
+      pcChanged = true;
+    }
   });
-  process.exit(0);
-});
+  
+  androidClients.forEach((client, id) => {
+    if (client.ws.readyState !== WebSocket.OPEN || now - client.lastSeen > timeout) {
+      console.log(`清理断开的 Android: ${id}`);
+      androidClients.delete(id);
+      androidChanged = true;
+    }
+  });
+  
+  // 通知更新列表
+  if (pcChanged) {
+    broadcastPcList();
+  }
+  if (androidChanged) {
+    broadcastAndroidList();
+  }
+}, 30000);
 
-console.log(`[服务器] 等待客户端连接...`);
+console.log('服务器就绪，等待连接...');

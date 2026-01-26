@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
@@ -26,13 +28,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSend: Button
     private lateinit var btnClear: Button
     private lateinit var btnUndo: Button
+    private lateinit var btnSelectAll: Button
+    private lateinit var btnSelectCopy: Button
+    private lateinit var btnSelectCut: Button
+    private lateinit var btnCopy: Button
+    private lateinit var btnCut: Button
+    private lateinit var btnPaste: Button
     private lateinit var tvStatus: TextView
-    private lateinit var tvPcStatus: TextView
+    private lateinit var tvSelectAll: TextView
+    private lateinit var tvNoPc: TextView
+    private lateinit var rvPcs: RecyclerView
     private lateinit var rvHistory: RecyclerView
     private lateinit var tvEmptyHistory: TextView
     private lateinit var tvClearHistory: TextView
     
+    private lateinit var pcAdapter: PcAdapter
     private lateinit var historyAdapter: HistoryAdapter
+    
+    private var lastClearedText: String? = null
     
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +55,7 @@ class MainActivity : AppCompatActivity() {
         
         initViews()
         setupListeners()
+        setupPcList()
         setupHistoryList()
         requestPermissions()
         
@@ -50,17 +64,22 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { updateConnectionUI(connected) }
         }
         
-        WebSocketService.onPcStatusChanged = { online ->
-            runOnUiThread { updatePcStatus(online) }
+        WebSocketService.onPcListChanged = { pcs ->
+            runOnUiThread { updatePcList(pcs) }
         }
         
         WebSocketService.onWakeUp = {
             runOnUiThread { prepareForInput() }
         }
         
+        // 自动连接服务器
+        if (!WebSocketService.isConnected) {
+            connect()
+        }
+        
         // 更新当前状态
         updateConnectionUI(WebSocketService.isConnected)
-        updatePcStatus(WebSocketService.isPcOnline)
+        updatePcList(WebSocketService.pcList)
         
         // 检查是否是被唤醒的
         if (intent?.getBooleanExtra("wake_up", false) == true) {
@@ -78,7 +97,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateConnectionUI(WebSocketService.isConnected)
-        updatePcStatus(WebSocketService.isPcOnline)
+        updatePcList(WebSocketService.pcList)
         refreshHistory()
     }
     
@@ -88,8 +107,16 @@ class MainActivity : AppCompatActivity() {
         btnSend = findViewById(R.id.btn_send)
         btnClear = findViewById(R.id.btn_clear)
         btnUndo = findViewById(R.id.btn_undo)
+        btnSelectAll = findViewById(R.id.btn_select_all)
+        btnSelectCopy = findViewById(R.id.btn_select_copy)
+        btnSelectCut = findViewById(R.id.btn_select_cut)
+        btnCopy = findViewById(R.id.btn_copy)
+        btnCut = findViewById(R.id.btn_cut)
+        btnPaste = findViewById(R.id.btn_paste)
         tvStatus = findViewById(R.id.tv_status)
-        tvPcStatus = findViewById(R.id.tv_pc_status)
+        tvSelectAll = findViewById(R.id.tv_select_all)
+        tvNoPc = findViewById(R.id.tv_no_pc)
+        rvPcs = findViewById(R.id.rv_pcs)
         rvHistory = findViewById(R.id.rv_history)
         tvEmptyHistory = findViewById(R.id.tv_empty_history)
         tvClearHistory = findViewById(R.id.tv_clear_history)
@@ -97,11 +124,11 @@ class MainActivity : AppCompatActivity() {
     
     private fun setupListeners() {
         btnConnect.setOnClickListener {
-            if (WebSocketService.isConnected) {
-                disconnect()
-            } else {
+            // 总是重新连接
+            disconnect()
+            Handler(Looper.getMainLooper()).postDelayed({
                 connect()
-            }
+            }, 500)
         }
         
         btnSend.setOnClickListener {
@@ -109,21 +136,133 @@ class MainActivity : AppCompatActivity() {
         }
         
         btnClear.setOnClickListener {
-            etInput.setText("")
-            Toast.makeText(this, "已清空输入框", Toast.LENGTH_SHORT).show()
+            val text = etInput.text.toString()
+            if (text.isNotEmpty()) {
+                lastClearedText = text
+                etInput.setText("")
+                Toast.makeText(this, "已清空", Toast.LENGTH_SHORT).show()
+            }
         }
         
         btnUndo.setOnClickListener {
-            if (HistoryManager.hasBackup()) {
-                val restored = HistoryManager.undoClear()
-                if (restored) {
-                    refreshHistory()
-                    Toast.makeText(this, "已恢复历史记录", Toast.LENGTH_SHORT).show()
+            if (lastClearedText != null) {
+                etInput.setText(lastClearedText)
+                etInput.setSelection(lastClearedText!!.length)
+                Toast.makeText(this, "已恢复", Toast.LENGTH_SHORT).show()
+                lastClearedText = null
+            } else {
+                Toast.makeText(this, "没有可恢复的内容", Toast.LENGTH_SHORT).show()
+            }
+        }
+        
+        btnSelectAll.setOnClickListener {
+            if (etInput.text.isEmpty()) {
+                Toast.makeText(this, "输入框为空", Toast.LENGTH_SHORT).show()
+            } else {
+                etInput.selectAll()
+                Toast.makeText(this, "已全选", Toast.LENGTH_SHORT).show()
+            }
+        }
+        
+        btnSelectCopy.setOnClickListener {
+            val text = etInput.text.toString()
+            if (text.isEmpty()) {
+                Toast.makeText(this, "输入框为空", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            
+            etInput.selectAll()
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("text", text)
+            clipboard.setPrimaryClip(clip)
+            Toast.makeText(this, "已全选并复制", Toast.LENGTH_SHORT).show()
+        }
+        
+        btnSelectCut.setOnClickListener {
+            val text = etInput.text.toString()
+            if (text.isEmpty()) {
+                Toast.makeText(this, "输入框为空", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            
+            etInput.selectAll()
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("text", text)
+            clipboard.setPrimaryClip(clip)
+            lastClearedText = text
+            etInput.setText("")
+            Toast.makeText(this, "已全选并剪切", Toast.LENGTH_SHORT).show()
+        }
+        
+        btnCopy.setOnClickListener {
+            val start = etInput.selectionStart
+            val end = etInput.selectionEnd
+            
+            if (start == end) {
+                Toast.makeText(this, "请先选中要复制的文字", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            
+            val selectedText = etInput.text.toString().substring(start, end)
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("text", selectedText)
+            clipboard.setPrimaryClip(clip)
+            Toast.makeText(this, "已复制选中内容", Toast.LENGTH_SHORT).show()
+        }
+        
+        btnCut.setOnClickListener {
+            val start = etInput.selectionStart
+            val end = etInput.selectionEnd
+            
+            if (start == end) {
+                Toast.makeText(this, "请先选中要剪切的文字", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            
+            val selectedText = etInput.text.toString().substring(start, end)
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("text", selectedText)
+            clipboard.setPrimaryClip(clip)
+            
+            // 删除选中的文字
+            val text = etInput.text.toString()
+            val newText = text.substring(0, start) + text.substring(end)
+            lastClearedText = selectedText
+            etInput.setText(newText)
+            etInput.setSelection(start)
+            Toast.makeText(this, "已剪切选中内容", Toast.LENGTH_SHORT).show()
+        }
+        
+        btnPaste.setOnClickListener {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clipData = clipboard.primaryClip
+            
+            if (clipData != null && clipData.itemCount > 0) {
+                val text = clipData.getItemAt(0).text?.toString() ?: ""
+                if (text.isNotEmpty()) {
+                    val currentText = etInput.text.toString()
+                    val cursorPosition = etInput.selectionStart
+                    
+                    val newText = currentText.substring(0, cursorPosition) + text + currentText.substring(cursorPosition)
+                    etInput.setText(newText)
+                    etInput.setSelection(cursorPosition + text.length)
+                    Toast.makeText(this, "已粘贴", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "恢复失败", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
                 }
             } else {
-                Toast.makeText(this, "没有可恢复的记录", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "剪贴板为空", Toast.LENGTH_SHORT).show()
+            }
+        }
+        
+        tvSelectAll.setOnClickListener {
+            val selectedCount = pcAdapter.getSelectedPcs().size
+            if (selectedCount == pcAdapter.itemCount) {
+                pcAdapter.deselectAll()
+                tvSelectAll.text = "全选"
+            } else {
+                pcAdapter.selectAll()
+                tvSelectAll.text = "取消全选"
             }
         }
         
@@ -138,6 +277,12 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("取消", null)
                 .show()
         }
+    }
+    
+    private fun setupPcList() {
+        pcAdapter = PcAdapter()
+        rvPcs.layoutManager = LinearLayoutManager(this)
+        rvPcs.adapter = pcAdapter
     }
     
     private fun setupHistoryList() {
@@ -179,6 +324,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
     
+    private fun updatePcList(pcs: List<PcInfo>) {
+        pcAdapter.setPcs(pcs)
+        
+        if (pcs.isEmpty()) {
+            rvPcs.visibility = View.GONE
+            tvNoPc.visibility = View.VISIBLE
+        } else {
+            rvPcs.visibility = View.VISIBLE
+            tvNoPc.visibility = View.GONE
+        }
+        
+        // 更新全选按钮文字
+        val selectedCount = pcAdapter.getSelectedPcs().size
+        tvSelectAll.text = if (selectedCount == pcs.size && pcs.isNotEmpty()) "取消全选" else "全选"
+    }
+    
     private fun connect() {
         val intent = Intent(this, WebSocketService::class.java).apply {
             action = "CONNECT"
@@ -213,8 +374,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         
-        if (!WebSocketService.isPcOnline) {
-            Toast.makeText(this, "电脑不在线", Toast.LENGTH_SHORT).show()
+        val selectedPcs = pcAdapter.getSelectedPcs()
+        if (selectedPcs.isEmpty()) {
+            Toast.makeText(this, "请选择至少一台电脑", Toast.LENGTH_SHORT).show()
             return
         }
         
@@ -225,32 +387,24 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, WebSocketService::class.java).apply {
             action = "SEND"
             putExtra("text", text)
+            putStringArrayListExtra("targets", ArrayList(selectedPcs))
         }
         startService(intent)
         
-        Toast.makeText(this, "已发送", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已发送到 ${selectedPcs.size} 台电脑", Toast.LENGTH_SHORT).show()
         etInput.setText("")
+        lastClearedText = null
     }
     
     private fun updateConnectionUI(connected: Boolean) {
         if (connected) {
             tvStatus.text = "已连接服务器 ✓"
             tvStatus.setTextColor(0xFF4CAF50.toInt())
-            btnConnect.text = "断开"
+            btnConnect.text = "重新连接"
         } else {
             tvStatus.text = "未连接"
             tvStatus.setTextColor(0xFFF44336.toInt())
-            btnConnect.text = "连接"
-        }
-    }
-    
-    private fun updatePcStatus(online: Boolean) {
-        if (online) {
-            tvPcStatus.text = "电脑: 在线 ✓"
-            tvPcStatus.setTextColor(0xFF4CAF50.toInt())
-        } else {
-            tvPcStatus.text = "电脑: 离线"
-            tvPcStatus.setTextColor(0xFF999999.toInt())
+            btnConnect.text = "重新连接"
         }
     }
     

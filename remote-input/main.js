@@ -1,31 +1,32 @@
 const { app, BrowserWindow, globalShortcut, Tray, Menu, clipboard, ipcMain, nativeImage } = require('electron');
 const WebSocket = require('ws');
-const path = require('path');
+const os = require('os');
 const { exec } = require('child_process');
 
 let mainWindow;
 let tray;
 let ws;
-let isServerConnected = false;
-let isAndroidOnline = false;
+let isConnected = false;
 let reconnectTimer = null;
 let heartbeatTimer = null;
-let connectionTimeout = null;
-let registrationTimeout = null;
+let clientId = null;
+let deviceName = os.hostname() || 'Unknown';
+let androidList = [];
 
 const SERVER_URL = 'ws://8.140.215.141:8765';
-const CONNECTION_TIMEOUT = 10000;
+const HEARTBEAT_INTERVAL = 15000;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 420,
-    height: 400,
+    width: 480,
+    height: 520,
     webPreferences: {
       nodeIntegration: true,
       contextIsolation: false
     },
     show: true,
-    resizable: false
+    resizable: false,
+    backgroundColor: '#667eea'
   });
 
   mainWindow.loadFile('index.html');
@@ -58,7 +59,7 @@ function createTray() {
   tray.on('click', () => mainWindow.show());
 }
 
-function clearAllTimers() {
+function clearTimers() {
   if (heartbeatTimer) {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
@@ -67,33 +68,26 @@ function clearAllTimers() {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
-  if (connectionTimeout) {
-    clearTimeout(connectionTimeout);
-    connectionTimeout = null;
-  }
-  if (registrationTimeout) {
-    clearTimeout(registrationTimeout);
-    registrationTimeout = null;
-  }
 }
 
-function updateStatus(serverConnected, androidOnline) {
-  isServerConnected = serverConnected;
-  isAndroidOnline = androidOnline;
+function startHeartbeat() {
+  clearTimers();
   
-  console.log(`状态: 服务器=${serverConnected}, Android=${androidOnline}`);
-  
-  if (mainWindow && mainWindow.webContents) {
-    mainWindow.webContents.send('connection-status', serverConnected);
-    mainWindow.webContents.send('android-status', androidOnline);
-  }
+  heartbeatTimer = setInterval(() => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        // 发送 ping 保持连接
+        ws.send(JSON.stringify({ type: 'ping' }));
+      } catch (e) {
+        console.error('发送心跳失败:', e);
+      }
+    }
+  }, HEARTBEAT_INTERVAL);
 }
 
 function reconnect() {
-  console.log('重连');
-  
-  // 如果已经有重连任务，先清除
-  clearAllTimers();
+  console.log('重新连接...');
+  clearTimers();
   
   if (ws) {
     try {
@@ -102,21 +96,31 @@ function reconnect() {
     ws = null;
   }
   
-  updateStatus(false, false);
+  isConnected = false;
+  updateUI();
   
-  // 使用跟踪的定时器，避免重复连接
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connectToServer();
-  }, 500);
+  connectToServer();
+}
+
+function scheduleReconnect() {
+  clearTimers();
+  
+  if (!app.isQuitting) {
+    console.log('2秒后自动重连...');
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      connectToServer();
+    }, 2000);
+  }
 }
 
 function connectToServer() {
-  if (ws && ws.readyState === WebSocket.OPEN) {
+  if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+    console.log('已有活跃连接');
     return;
   }
   
-  clearAllTimers();
+  clearTimers();
   
   if (ws) {
     try {
@@ -125,235 +129,189 @@ function connectToServer() {
     ws = null;
   }
   
-  console.log('连接:', SERVER_URL);
-  updateStatus(false, false);
+  console.log('正在连接服务器:', SERVER_URL);
   
   try {
-    ws = new WebSocket(SERVER_URL);
+    ws = new WebSocket(SERVER_URL, {
+      handshakeTimeout: 10000
+    });
   } catch (e) {
-    console.error('创建失败:', e);
+    console.error('创建 WebSocket 失败:', e);
     scheduleReconnect();
     return;
   }
   
-  connectionTimeout = setTimeout(() => {
-    console.error('超时');
-    clearAllTimers();  // ✅ 清理所有定时器
-    if (ws) {
-      try {
-        ws.terminate();
-      } catch (e) {}
-      ws = null;
-    }
-    scheduleReconnect();
-  }, CONNECTION_TIMEOUT);
-  
   ws.on('open', () => {
-    console.log('已打开');
-    
-    if (connectionTimeout) {
-      clearTimeout(connectionTimeout);
-      connectionTimeout = null;
-    }
+    console.log('WebSocket 已连接，注册为 PC 客户端');
     
     try {
-      ws.send(JSON.stringify({ type: 'register', client: 'pc' }), (err) => {
-        if (err) {
-          console.error('注册消息发送失败:', err);
-          clearAllTimers();
-          updateStatus(false, false);
-          if (ws) {
-            try {
-              ws.terminate();
-            } catch (e) {}
-            ws = null;
-          }
-          scheduleReconnect();
-        } else {
-          console.log('注册消息已发送，等待服务器确认');
-          
-          // 设置注册超时（5秒）
-          registrationTimeout = setTimeout(() => {
-            console.error('注册超时，未收到服务器确认');
-            clearAllTimers();
-            updateStatus(false, false);
-            if (ws) {
-              try {
-                ws.terminate();
-              } catch (e) {}
-              ws = null;
-            }
-            scheduleReconnect();
-          }, 5000);
-        }
-      });
+      ws.send(JSON.stringify({ 
+        type: 'register', 
+        client: 'pc',
+        clientId: clientId,
+        name: deviceName
+      }));
     } catch (e) {
-      console.error('注册失败:', e);
-      clearAllTimers();
-      updateStatus(false, false);
-      if (ws) {
-        try {
-          ws.terminate();
-        } catch (e) {}
-        ws = null;
-      }
+      console.error('发送注册消息失败:', e);
       scheduleReconnect();
       return;
     }
+    
+    startHeartbeat();
   });
   
   ws.on('message', (message) => {
     try {
       const data = JSON.parse(message.toString());
-      console.log('收到:', data.type);
+      console.log('收到消息:', data.type);
       
       switch (data.type) {
         case 'registered':
-          console.log('注册成功, Android:', data.android_online);
+          isConnected = true;
+          clientId = data.clientId;
+          console.log('注册成功, clientId:', clientId);
           
-          // 清除注册超时
-          if (registrationTimeout) {
-            clearTimeout(registrationTimeout);
-            registrationTimeout = null;
+          // 解析 Android 列表
+          if (data.androids) {
+            androidList = data.androids;
+            updateAndroidUI();
           }
           
-          updateStatus(true, data.android_online || false);
-          
-          // 注册成功后启动心跳
-          if (heartbeatTimer) {
-            clearInterval(heartbeatTimer);
-          }
-          heartbeatTimer = setInterval(() => {
-            if (ws && ws.readyState === WebSocket.OPEN) {
-              try {
-                ws.ping();
-              } catch (e) {
-                console.error('Ping失败:', e);
-                clearAllTimers();
-                updateStatus(false, false);
-                if (ws) {
-                  try {
-                    ws.terminate();
-                  } catch (e) {}
-                  ws = null;
-                }
-                scheduleReconnect();
-              }
-            }
-          }, 15000);
+          updateUI();
           break;
           
-        case 'android_status':
-          console.log('Android:', data.online);
-          updateStatus(isServerConnected, data.online);
+        case 'android_list':
+          // 更新 Android 列表
+          if (data.androids) {
+            androidList = data.androids;
+            updateAndroidUI();
+          }
           break;
           
         case 'text':
           simulateTyping(data.content);
-          if (mainWindow && mainWindow.webContents) {
-            mainWindow.webContents.send('received-text', data.content);
-          }
+          break;
+          
+        case 'pong':
+          // 收到心跳响应
+          break;
+          
+        case 'error':
+          console.error('服务器错误:', data.message);
           break;
       }
     } catch (e) {
-      console.error('解析失败:', e);
+      console.error('解析消息失败:', e);
     }
   });
   
-  ws.on('close', (code) => {
-    console.log('关闭:', code);
-    updateStatus(false, false);
-    clearAllTimers();
-    scheduleReconnect();
+  ws.on('pong', () => {
+    console.log('收到 pong');
+  });
+  
+  ws.on('close', (code, reason) => {
+    console.log('连接断开:', code, reason.toString());
+    
+    // 只有在真正断开时才更新UI和重连
+    if (isConnected) {
+      isConnected = false;
+      updateUI();
+      clearTimers();
+      scheduleReconnect();
+    }
   });
   
   ws.on('error', (err) => {
-    console.error('错误:', err.message);
-    // error 后会触发 close，在 close 中处理状态更新和重连
+    console.error('WebSocket 错误:', err.message);
+    // 不要在error事件中更新UI，等close事件处理
   });
 }
 
-function scheduleReconnect() {
-  if (reconnectTimer || app.isQuitting) return;
-  
-  console.log('2秒后重连');
-  reconnectTimer = setTimeout(() => {
-    reconnectTimer = null;
-    connectToServer();
-  }, 2000);
+function updateUI() {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send('connection-status', isConnected);
+  }
+}
+
+function updateAndroidUI() {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send('android-list', androidList);
+  }
 }
 
 function simulateTyping(text) {
   clipboard.writeText(text);
   
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    mainWindow.webContents.send('received-text', text);
+  }
+  
   setTimeout(() => {
     if (process.platform === 'darwin') {
       exec(`osascript -e 'tell application "System Events" to keystroke "v" using command down'`, (error) => {
-        if (error) console.error('粘贴失败:', error);
+        if (error) {
+          console.error('粘贴失败:', error);
+        } else {
+          console.log('Mac粘贴成功');
+        }
       });
     } else if (process.platform === 'win32') {
-      const scriptPath = path.join(__dirname, 'paste-win.ps1');
-      exec(`powershell -ExecutionPolicy Bypass -File "${scriptPath}"`, (error) => {
-        if (error) console.error('粘贴失败:', error);
+      const scriptPath = require('path').join(__dirname, 'paste-win.ps1');
+      exec(`powershell -WindowStyle Hidden -ExecutionPolicy Bypass -File "${scriptPath}"`, (error, stdout, stderr) => {
+        if (error) {
+          console.error('Windows粘贴失败:', error);
+          console.error('stderr:', stderr);
+          // 尝试备用方法
+          exec(`powershell -Command "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('^v')"`, (err2) => {
+            if (err2) {
+              console.error('备用粘贴方法也失败:', err2);
+            } else {
+              console.log('Windows备用粘贴成功');
+            }
+          });
+        } else {
+          console.log('Windows粘贴成功');
+        }
       });
     }
-  }, 100);
+  }, 150);
 }
 
 function registerShortcut() {
   const shortcut = process.platform === 'darwin' ? 'Command+Shift+I' : 'Ctrl+Shift+I';
   
   const success = globalShortcut.register(shortcut, () => {
-    console.log('快捷键');
+    console.log(`快捷键触发: ${shortcut}`);
     
-    if (isServerConnected && ws && ws.readyState === WebSocket.OPEN) {
+    if (isConnected && ws && ws.readyState === WebSocket.OPEN) {
       try {
-        ws.send(JSON.stringify({ type: 'wake' }), (err) => {
-          if (err) {
-            console.error('唤醒消息发送失败:', err);
-            clearAllTimers();  // ✅ 清理所有定时器
-            updateStatus(false, false);
-            if (ws) {
-              try {
-                ws.terminate();
-              } catch (e) {}
-              ws = null;
-            }
-            scheduleReconnect();
-          } else {
-            console.log('唤醒消息已发送');
-            if (mainWindow && mainWindow.webContents) {
-              mainWindow.webContents.send('shortcut-triggered');
-            }
-          }
-        });
-      } catch (e) {
-        console.error('发送唤醒异常:', e);
-        clearAllTimers();  // ✅ 清理所有定时器
-        updateStatus(false, false);
-        if (ws) {
-          try {
-            ws.terminate();
-          } catch (e) {}
-          ws = null;
+        ws.send(JSON.stringify({ type: 'wake' }));
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+          mainWindow.webContents.send('shortcut-triggered');
         }
-        scheduleReconnect();
+      } catch (e) {
+        console.error('发送唤醒消息失败:', e);
+        reconnect();
       }
     } else {
-      console.log('未连接，重连');
+      console.log('未连接，尝试重连');
       reconnect();
-      mainWindow.show();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+      }
     }
   });
   
-  if (success) {
-    console.log('快捷键:', shortcut);
+  if (!success) {
+    console.error('快捷键注册失败');
+  } else {
+    console.log(`快捷键已注册: ${shortcut}`);
   }
 }
 
 function quitApp() {
   app.isQuitting = true;
-  clearAllTimers();
+  clearTimers();
   if (ws) {
     try {
       ws.close();
@@ -363,8 +321,18 @@ function quitApp() {
   app.quit();
 }
 
-ipcMain.on('quit-app', () => quitApp());
-ipcMain.on('reconnect', () => reconnect());
+ipcMain.on('quit-app', () => {
+  quitApp();
+});
+
+ipcMain.on('reconnect', () => {
+  reconnect();
+});
+
+ipcMain.on('restart-app', () => {
+  app.relaunch();
+  quitApp();
+});
 
 app.whenReady().then(() => {
   createWindow();
@@ -373,13 +341,15 @@ app.whenReady().then(() => {
   registerShortcut();
   
   mainWindow.webContents.on('did-finish-load', () => {
-    mainWindow.webContents.send('server-info', { url: SERVER_URL });
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+      mainWindow.webContents.send('server-info', { url: SERVER_URL });
+    }
   });
 });
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
-  clearAllTimers();
+  clearTimers();
   if (ws) {
     try {
       ws.close();
