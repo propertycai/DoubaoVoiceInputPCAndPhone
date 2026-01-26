@@ -120,6 +120,21 @@ class MainActivity : AppCompatActivity() {
         rvHistory = findViewById(R.id.rv_history)
         tvEmptyHistory = findViewById(R.id.tv_empty_history)
         tvClearHistory = findViewById(R.id.tv_clear_history)
+        
+        // 设置输入框可滚动
+        etInput.setVerticalScrollBarEnabled(true)
+        etInput.movementMethod = android.text.method.ScrollingMovementMethod()
+        
+        // 拦截触摸事件，防止滚动传递给外层 ScrollView
+        etInput.setOnTouchListener { v, event ->
+            v.parent.requestDisallowInterceptTouchEvent(true)
+            when (event.action and android.view.MotionEvent.ACTION_MASK) {
+                android.view.MotionEvent.ACTION_UP -> {
+                    v.parent.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            false
+        }
     }
     
     private fun setupListeners() {
